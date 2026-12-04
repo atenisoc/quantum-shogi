@@ -1,0 +1,6 @@
+node_modules/
+build/
+results/
+_archive/
+CODEX_*.md
+*.log

@@ -1,0 +1,22 @@
+{
+  "name": "quantum-shogi",
+  "version": "0.1.0",
+  "description": "量子将棋（将棋ったー方式）のルールエンジン・思考エンジン・Webゲーム",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "esbuild test/rules.test.ts --bundle --platform=node --outfile=build/rules.test.js --log-level=warning && node build/rules.test.js && VARIANT=mini5 node build/rules.test.js",
+    "build:tools": "esbuild tools/selfplay.ts tools/tactics.ts tools/bench.ts --bundle --platform=node --outdir=build --log-level=warning",
+    "selfplay": "node build/selfplay.js",
+    "tactics": "node build/tactics.js",
+    "bench": "node build/bench.js"
+  },
+  "keywords": [],
+  "author": "atenisoc",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

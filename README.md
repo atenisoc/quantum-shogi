@@ -52,3 +52,5 @@ node build/tactics.js eval 1000 test # 評価用セットで正答率
 ## ライセンス
 
 MIT License（Copyright (c) 2026 atenisoc）。コード・画像とも既存のものは取り込んでいません（全て新規作成）。
+
+GitHub: https://github.com/atenisoc/quantum-shogi

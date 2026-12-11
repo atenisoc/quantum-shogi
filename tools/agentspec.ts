@@ -1,10 +1,12 @@
 import { Agent, randomAgent, captureAgent, searchAgent, materialOnlyWeights } from "../src/engine/agents";
-import { DEFAULT_WEIGHTS, Weights } from "../src/engine/eval";
+import { DEFAULT_WEIGHTS, Weights, applyVariantWeights } from "../src/engine/eval";
 import { mctsSearch } from "../src/engine/mcts";
 import { readFileSync } from "node:fs";
 import { loadNet } from "../src/engine/nn";
+import { loadNet2 } from "../src/engine/nn2";
 import { setVariant } from "../src/engine/rules";
 setVariant(process.env.VARIANT ?? "std9");
+applyVariantWeights(process.env.VARIANT ?? "std9");
 
 export function makeAgent(spec: string): Agent {
   if (spec === "random") return randomAgent();
@@ -22,6 +24,8 @@ export function makeAgent(spec: string): Agent {
     const rest = spec.split(":")[1] ?? "";
     for (const kv of rest.split(",").filter(Boolean)) { const [k, v] = kv.split("="); opts[k] = v; }
     let w: Weights = opts.w === "material" ? materialOnlyWeights() : opts.wf ? JSON.parse(readFileSync(opts.wf, "utf8")) : { ...DEFAULT_WEIGHTS };
+    if (opts.nn2 && (process.env.VARIANT ?? "std9") !== "std9") throw new Error("nn2 は9×9専用");
+    if (opts.nn2) w.net2 = loadNet2(JSON.parse(readFileSync(opts.nn2, "utf8")));
     if (opts.nn) { w.net = loadNet(JSON.parse(readFileSync(opts.nn, "utf8"))); w.nnScale = 2350 * Number(opts.nns ?? 1); }
     for (const key of [...Object.keys(DEFAULT_WEIGHTS), "kLoc1", "kLoc2", "symLoc", "kLoc1H"]) if (opts[key] !== undefined && true) (w as any)[key] = Number(opts[key]);
     return searchAgent(spec, {

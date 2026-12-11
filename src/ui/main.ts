@@ -3,12 +3,13 @@ import {
   Position, NPIECE, K, P, bit, popcount8, singleKind, KIND_NAMES, PROMO_NAMES, FULL,
   mvPiece, mvTo, mvPromo, mvDrop, mvMask, moveToString, maskStr, setUchifu, setAutoPromo, HAND, PER,
 } from "../engine/rules";
-import { evaluate, newBreakdown, marginals, Breakdown } from "../engine/eval";
+import { evaluate, newBreakdown, marginals, Breakdown, applyVariantWeights } from "../engine/eval";
 import { scoreToString, WIN_BOUND } from "../engine/search";
 
 declare const WORKER_SRC: string;
 declare const VARIANT_NAME: string;
 setVariant(VARIANT_NAME);
+applyVariantWeights(VARIANT_NAME);
 const MINI = VARIANT_NAME === "mini5";
 const GAME_NAME = MINI ? "量子5五将棋" : "量子将棋";
 const STORE_KEY = MINI ? "qshogi5.game" : "qshogi.game";
@@ -24,7 +25,7 @@ interface Settings { mode: Mode; humanSide: number; level: number; detail: boole
 const LEVELS = [
   { name: "やさしい", ms: 150, soft: 120 },
   { name: "ふつう", ms: 700, soft: 0 },
-  { name: "つよい", ms: 2000, soft: 0 },
+  { name: "つよい", ms: 2000, soft: 0, nn: true },
 ];
 let settings: Settings = { mode: "com", humanSide: 0, level: 2, detail: false, researchSec: 30 };
 const SETTINGS_VER = 3;
@@ -413,6 +414,7 @@ function describeChanges(rep: MoveReport, mover: number, beforeMasks: number[]):
   }
   if (pos.side0[mp] !== pos.owner[mp]) out.unshift(`動かした駒は元${pos.side0[mp] === 0 ? "▲先手" : "△後手"}の駒（枚数制約は${pos.side0[mp] === 0 ? "先手" : "後手"}陣営に属します）`);
   // 収束による二歩の検出（ルール上は可）
+  const nifu: string[] = [];
   for (let side = 0; side < 2; side++) {
     const files = new Map<number, number>();
     const filesBefore = new Map<number, number>();
@@ -421,11 +423,13 @@ function describeChanges(rep: MoveReport, mover: number, beforeMasks: number[]):
       if (pos.mask[i] === bit(P)) files.set(pos.sq[i] % BW, (files.get(pos.sq[i] % BW) ?? 0) + 1);
       if (beforeMasks[i] === bit(P) && i !== mp) filesBefore.set(pos.sq[i] % BW, (filesBefore.get(pos.sq[i] % BW) ?? 0) + 1);
     }
-    for (const [f, n] of files) if (n >= 2 && (filesBefore.get(f) ?? 0) < n && !mvDrop(hist[hist.length - 1]))
-      out.push(`収束による二歩：${side === 0 ? "▲" : "△"}の${BW - f}筋（確定二歩禁は打つ場合のみなのでルール上OK）`);
+    const fs = [...files].filter(([f, n]) => n >= 2 && (filesBefore.get(f) ?? 0) < n).map(([f]) => `${BW - f}筋`);
+    if (fs.length) nifu.push(`${side === 0 ? "▲" : "△"}の${fs.join("・")}`);
   }
+  const nifuHtml = !nifu.length ? "" : (`<span class="nifu">二歩になりました（${nifu.join("、")}）。量子将棋では、候補の収束で歩が確定して生まれた二歩は反則ではありません。禁止されるのは、歩に確定した持ち駒を同じ筋に打つことだけです。</span>`);
   const mBefore = beforeMasks[mp], mAfter = pos.mask[mp];
   if (mBefore !== mAfter) out.unshift(`動かした駒の候補 ${maskStr(mBefore)}→${maskStr(mAfter)}`);
+  if (nifuHtml) out.unshift(nifuHtml); // 目立つように先頭へ
   return out;
 }
 
@@ -472,6 +476,8 @@ function showEnd() {
     const to = last !== undefined ? mvTo(last) : -1;
     if (endReason === "king" && to >= 0) {
       sub = `${side(pos.winner)}が${sqName(to)}で${side(pos.winner ^ 1)}の王を取りました／${n}手`;
+    } else if (endReason === "resign") {
+      sub = `${side(pos.winner ^ 1)}が投了しました／${n}手`;
     } else if (endReason === "mate") {
       sub = `詰み：${side(pos.winner ^ 1)}の王（確定）はどう逃げても取られます／${n}手`;
     } else sub = `${side(pos.winner ^ 1)}に指せる手がありません／${n}手`;
@@ -481,11 +487,11 @@ function showEnd() {
   $("endTitle").textContent = title;
   $("endSub").textContent = sub;
   box.classList.add("show");
+  if (!endEmitted) { endEmitted = true; emitGameEvent("qshogi:end", { result: pos.winner === 2 ? "draw" : settings.mode !== "com" ? "finish" : pos.winner === settings.humanSide ? "win" : "lose", reason: endReason || "king", plies: hist.length }); }
 }
+let endEmitted = false;
 $("endClose").onclick = () => $("endBox").classList.remove("show");
 $("endNew").onclick = () => { $("endBox").classList.remove("show"); newGame(); };
-$("endUndo").onclick = () => { $("endBox").classList.remove("show"); undo(); };
-$("endLog").onclick = () => openLog();
 
 function startThinking(ms: number) {
   void ms;
@@ -526,7 +532,7 @@ function maybeCom() {
       afterMove();
     }, wait);
   };
-  worker.postMessage({ id, moves: hist, timeMs: ms, soft: lv.soft, uchifu: settings.uchifu !== false });
+  worker.postMessage({ id, moves: hist, timeMs: ms, soft: lv.soft, uchifu: settings.uchifu !== false, nn: !!(lv as any).nn });
 }
 
 function pvToText(pv: number[]): string {
@@ -620,7 +626,7 @@ function drawGraph() {
 }
 
 // ---------------- 保存・読込・待った ----------------
-function saveGame() { store(STORE_KEY, { v: 1, sv: SETTINGS_VER, hist, settings, evalHist, explanations }); }
+function saveGame() { store(STORE_KEY, { v: 1, sv: SETTINGS_VER, hist, settings, evalHist, explanations, resigned: endReason === "resign" ? pos.winner : -1 }); }
 function resetTo(moves: number[]) {
   pos = Position.initial();
   hist = [];
@@ -640,12 +646,16 @@ function resetTo(moves: number[]) {
   pendingAnim = null;
 }
 function clearAnim() { pendingAnim = null; }
+/** 外部（アクセス集計など）向けの通知。ゲーム内容は含めない */
+function emitGameEvent(name: string, detail: Record<string, string | number> = {}) { try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch { /* 無視 */ } }
 function newGame() {
   $("endBox").classList.remove("show");
   stopThinking();
   restartWorker();
   searchId++; thinking = false; selected = null;
+  endEmitted = false;
   resetTo([]);
+  emitGameEvent("qshogi:start", { mode: settings.mode, level: settings.level });
   saveGame(); render();
   setStatus(humanToMove() ? "あなたの番です" : "");
   maybeCom();
@@ -670,7 +680,7 @@ function undo() {
   if (settings.mode === "com" && pos.turn !== settings.humanSide) maybeCom();
 }
 
-const APP_VERSION = "0.3";
+const APP_VERSION = "0.5";
 const plain = (h: string | null) => (h ?? "").replace(/<br>/g, " / ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 function debugLog(): string {
   const L: string[] = [];
@@ -733,6 +743,7 @@ function openMenu() {
   <label>モード <select id="mMode"><option value="com">あなた（先手）対 COM</option><option value="pvp">人間 対 人間</option><option value="watch">COM 対 COM 観戦</option></select></label>
   <label>COMの強さ <select id="mLv">${lvOpts}</select></label>
   <div class="row"><button id="mStart">新しく対局</button><button id="mApply" class="ghost">設定だけ変更</button></div>
+  <div class="row"><button id="mRules" class="ghost">ルール</button></div>
   <h3>記録</h3>
   <div class="row"><button id="mExport" class="ghost">棋譜をコピー</button><button id="mLog" class="ghost">デバッグログ</button></div>
   <textarea id="mText" rows="3" placeholder="棋譜" style="display:none"></textarea>
@@ -745,6 +756,7 @@ function openMenu() {
   $("mStart").onclick = () => { read(); $("modal").classList.remove("show"); newGame(); };
   $("mApply").onclick = () => { read(); $("modal").classList.remove("show"); saveGame(); render(); if (!thinking) maybeCom(); };
   $("mLog").onclick = () => openLog();
+  $("mRules").onclick = () => openRules();
   $("mExport").onclick = () => {
     const t = $("mText") as HTMLTextAreaElement;
     t.style.display = "block";
@@ -793,8 +805,26 @@ ${MINI ? `  <h3>量子5五将棋のルール（入門版）</h3>
 }
 
 $("btnMenu").onclick = openMenu;
-$("btnUndo").onclick = undo;
-$("btnRules").onclick = openRules;
+$("btnResign").onclick = () => {
+  if (pos.winner >= 0 || settings.mode === "watch" || !hist.length) { setStatus(pos.winner >= 0 ? "対局は終わっています" : "まだ投了できません"); return; }
+  openModal(`<h3>投了しますか？</h3><p style="margin:4px 0 8px">負けを認めて対局を終えます。</p>
+  <div class="row"><button id="rsYes">投了する</button><button id="rsNo" class="ghost">続ける</button></div>`);
+  $("rsYes").onclick = () => {
+    $("modal").classList.remove("show");
+    const loser = settings.mode === "com" ? settings.humanSide : pos.turn;
+    if (thinking) { stopThinking(); restartWorker(); searchId++; thinking = false; }
+    pos.winner = loser ^ 1; endReason = "resign"; selected = null;
+    saveGame(); render(); setStatus(`${loser === 0 ? "▲先手" : "△後手"}が投了しました`); showEnd();
+  };
+  $("rsNo").onclick = () => $("modal").classList.remove("show");
+};
+$("btnNew").onclick = () => {
+  if (!hist.length || pos.winner >= 0) { newGame(); return; }
+  openModal(`<h3>新しく対局しますか？</h3><p style="margin:4px 0 8px">いまの対局は終わりになります。</p>
+  <div class="row"><button id="cfYes">新規対局</button><button id="cfNo" class="ghost">続ける</button></div>`);
+  $("cfYes").onclick = () => { $("modal").classList.remove("show"); newGame(); };
+  $("cfNo").onclick = () => $("modal").classList.remove("show");
+};
 // ---------------- レイアウト ----------------
 function layout() {
   const W = window.innerWidth, H = window.innerHeight;
@@ -825,12 +855,13 @@ if (saved && saved.v === 1) {
     resetTo(saved.hist);
     if (saved.evalHist?.length === hist.length + 1) evalHist = saved.evalHist;
     if (saved.explanations?.length === hist.length + 1) explanations = saved.explanations;
+    if (saved.resigned >= 0 && pos.winner < 0) { pos.winner = saved.resigned; endReason = "resign"; }
   } catch { resetTo([]); }
 }
 applyQ(); applyRules();
 layout();
 render();
 setStatus(humanToMove() ? "あなたの番です" : "");
-if (pos.winner >= 0) showEnd();
+if (pos.winner >= 0) { endEmitted = true; showEnd(); } // 再読み込みでは終局通知を出し直さない
 maybeCom();
 void P; void bit;

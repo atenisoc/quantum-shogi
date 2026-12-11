@@ -2,6 +2,7 @@
 // すべての項目を手番側視点のスコア（歩≒100）に変換する。重みは自己対戦で調整する前提の仮説値。
 import { Position, NPIECE, NB, STEP, RAY, COUNTS, K, popcount8, attackedBy, PER } from "./rules";
 import { Net, nnLogit } from "./nn";
+import { Net2, nn2Out } from "./nn2";
 
 export interface Weights {
   vU: number[];        // 成っていない駒種の価値
@@ -23,13 +24,14 @@ export interface Weights {
   sinkIter: number;    // 周辺分布の反復回数（0 で残存枚数による単純重み付け）
   net?: Net;           // 評価ネット（手作り評価への補正）
   nnScale?: number;    // 補正ロジット→点数の倍率
+  net2?: Net2;         // 評価ネット v2（07方式、探索評価を答えに学習した補正）
 }
 
 export const DEFAULT_WEIGHTS: Weights = {
-  vU: [0, 1000, 850, 560, 500, 380, 320, 90],
+  vU: [0, 1000, 850, 560, 500, 312, 320, 90],
   vP: [0, 1250, 1100, 0, 560, 560, 560, 560],
   handMul: 0.85,
-  handUncBonus: 6,
+  handUncBonus: 18,
   unc: 15,
   mob: 3,
   kLoc: 3000,
@@ -40,6 +42,17 @@ export const DEFAULT_WEIGHTS: Weights = {
   tempo: 25,
   sinkIter: 6,
 };
+
+/** 盤の種類ごとの重みの上書き（自己対戦で別に調整した値）。setVariant の後に applyVariantWeights を呼ぶ */
+const BASE_WEIGHTS: Weights = JSON.parse(JSON.stringify(DEFAULT_WEIGHTS));
+export const VARIANT_WEIGHTS: Record<string, Partial<Weights>> = {
+  std9: {},
+  mini5: {}, // MINI5_TUNED
+};
+export function applyVariantWeights(name: string) {
+  const base: Weights = JSON.parse(JSON.stringify(BASE_WEIGHTS));
+  Object.assign(DEFAULT_WEIGHTS, base, VARIANT_WEIGHTS[name] ?? {});
+}
 
 export interface Breakdown {
   material: number; hand: number; uncertainty: number; mobility: number;
@@ -195,7 +208,7 @@ export function evaluate(p: Position, w: Weights = DEFAULT_WEIGHTS, bd?: Breakdo
   // 手番側の脅威はより実現しやすいので、相手の王への攻撃は少し割増
   const kingSafety = ks[me];
   const kingThreat = w.symLoc ? -kl[op] - (ks[op] - kl[op]) * 1.1 : -ks[op] * 1.1;
-  const nnAdj = w.net ? (w.nnScale ?? 2350) * nnLogit(p, w.net) : 0;
+  const nnAdj = (w.net ? (w.nnScale ?? 2350) * nnLogit(p, w.net) : 0) + (w.net2 ? Math.max(-3000, Math.min(3000, w.net2.K * nn2Out(p, w.net2))) : 0);
   const total = Math.round(material + handD + uncD + mobD + kingSafety + kingThreat + w.tempo + nnAdj);
   if (bd) {
     bd.material = Math.round(material); bd.hand = Math.round(handD); bd.uncertainty = Math.round(uncD);
